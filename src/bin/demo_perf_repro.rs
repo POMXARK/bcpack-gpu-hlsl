@@ -128,9 +128,10 @@ fn demo_3_texture_queue() {
 #[cfg(windows)]
 fn demo_1_write_watch() {
     use windows::Win32::System::Memory::{
-        GetWriteWatch, MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, MEM_WRITE_WATCH, PAGE_READWRITE,
-        VirtualAlloc, VirtualFree,
+        GetWriteWatch, MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE,
+        VIRTUAL_ALLOCATION_TYPE, VirtualAlloc, VirtualFree,
     };
+    const MEM_WRITE_WATCH: VIRTUAL_ALLOCATION_TYPE = VIRTUAL_ALLOCATION_TYPE(0x0020_0000);
 
     const WRITE_WATCH_FLAG_RESET: u32 = 1;
     const KERNEL_PAGE: usize = 4 << 10;
@@ -164,9 +165,9 @@ fn demo_1_write_watch() {
                 WRITE_WATCH_FLAG_RESET,
                 base as *const _,
                 len,
-                scratch.as_mut_ptr().cast(),
-                &mut count,
-                &mut gran,
+                Some(scratch.as_mut_ptr().cast()),
+                Some(&mut count),
+                Some(&mut gran),
             )
         };
         assert_eq!(rc, 0, "GetWriteWatch failed");
