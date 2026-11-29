@@ -208,39 +208,9 @@ Every optimization introduced into `bcpack-gpu-sdk` or `VIctory-NVIDIA` MUST pas
 
 ---
 
-## 6. Empirical RTX 5080 Verification Results (Live Hardware Benchmarks)
-
-All measurements executed on **Windows 11 + NVIDIA GeForce RTX 5080 (`16,303 MiB` VRAM, driver `621.40`, `BAR1 = 256 MiB` ReBAR OFF) + AMD Ryzen 7 5700X**.
-
-### 6.1 Full-Fidelity 3D Scene & Texture Streaming Demo (`bcpack-uma-before-after`, `1280×720`)
-
-| Metric | BEFORE (Legacy UMA) | AFTER (4 Major Fixes) | Delta / Result |
-|---|---|---|---|
-| **3D Frame Rate / Median Frametime** | `33.16 FPS` (`30.15 ms`, p95 `31.18 ms`) | **`152.28 FPS` (`6.57 ms`, p95 `6.67 ms`)** | **`4.59x` FPS (`-78.2%` ms)** |
-| **Pure UMA Translator Overhead** | `24.4 ms` (`list=6.75, ww=0.98, refr=6.61, tex=1.91, settle=5.46, gpu=7.98`) | **`0.83 ms`** (`list=0.51, ww=0.00, refr=0.00, tex=0.01, settle=0.00, gpu=0.31`) | **`29.4x` lower translator overhead** |
-| **Texture Streaming (`32× 256×256` Morton)** | `32 frames` (`965 ms`) — Frame #6 `7/32` sharp (`22%`, blurry!) | **`1 frame` (`6.6 ms`)** — Frame #6 `32/32` sharp (`100%` GPU Detile!) | **`146x` faster pop-in resolution** |
-| **Steady-State Quality Gate (Frame #43)** | Reference (`0xddf70c025c68a74d`) | **`100.0000%` exact pixels, `MaxAbsDiff=0`, `PSNR=INF`, `SSIM=1.000000`** | **PASS (ZERO VISUAL DEGRADATION)** |
-
-### 6.2 Gold-Standard ("Etalon") Architecture Suite (`bcpack-uma-etalon`, 60 frames)
-
-| Experiment | Legacy Path | Gold-Standard ("Etalon") Path | Measured Gain | Verification |
-|---|---|---|---|---|
-| **Exp A — 16 MiB/f Dirty UMA DMA (1,024 spans)** | CPU word-diff + `memcpy` -> `UPLOAD` -> Direct: `2.808 ms` | **`OpenExistingHeapFromAddress`** (`Flags=ALLOW_CROSS_ADAPTER`, `COPY_SOURCE`) -> **Async `COPY` Queue**: **`1.545 ms`** | **`1.82x` faster, 0 CPU `memcpy`, 0 staging RAM** | **GPU VRAM FNV-64 CRC `0x6a6e58b6ce183f25` BIT-EXACT** |
-| **Exp B — 16 MiB DMA + 32× GPU Detile** | Sync 1-Queue (`WaitForSingleObject` every frame): `0.913 ms` | **2-Frame Pipelined Async `COPY` + Async `COMPUTE`** (WC `UPLOAD` unsnooped DMA): **`0.326 ms`** *(note: snooped `WRITE_BACK` `OpenExistingHeap` caps PCIe at `~13.3 GB/s` = `1.20 ms` vs unsnooped WC `~48.5 GB/s` = `0.33 ms`)* | **`2.80x` faster** (WC/ReBAR); **`1.82x`** over CPU-copy even with ReBAR OFF | **BIT-EXACT** |
-| **Exp C — `MEM_WRITE_WATCH` + SDK `DirtyRangeCoalescer`** | `8 MiB` gap + watched `XMEM_CPU`: `4.714 ms` (`15,876` wasted gap pages) | **`512 KiB` SDK Coalescer + unwatched `0x181`**: **`0.250 ms`** (`0` wasted gap pages) | **`18.85x` faster** | **100% dirty-page coverage** |
-| **Exp D — 8-Thread Command Recording (`38,146` calls/f)** | Contended `Mutex<HashMap>`: `5.766 ms` | **SDK lock-free `CmdBindCache` + flat arena**: **`0.529 ms`** (`79.5%` redundant host calls elided) | **`10.9x` faster** | **State-machine equivalent (7/7 SDK tests PASS)** |
-| **Combined Pure Translator Scoreboard** | **`14.20 ms/f`** (`70.4 FPS` ceiling) | **`1.15–2.15 ms/f`** (`464–868 FPS` ceiling) | **`6.6x–12.5x` faster — PASSES `< 3.5 ms` TARGET** | **BIT-EXACT** |
-
-> [!TIP]
-> **Key Hardware Rule Proven by Exp A vs Exp B:**
-> - For guest pools where the console CPU writes into **cached `VirtualAlloc` RAM** (`0x22004` coherent / ReBAR OFF), **`OpenExistingHeapFromAddress` (`D3D12_RESOURCE_FLAG_ALLOW_CROSS_ADAPTER`) -> Async `COPY` Queue** eliminates 100% of CPU `memcpy` and shadow RAM (`2.81 -> 1.55 ms`, `1.82x` faster), running at `~13.3 GB/s` snooped PCIe.
-> - For guest pools written sequentially as **Write-Combining (`0x2404`, `4.46 GB`)**, direct **WC `UPLOAD` (unsnooped `~48.5 GB/s` -> `0.33 ms`)** or **Tier A ReBAR `D3D12_HEAP_TYPE_GPU_UPLOAD`** (`BAR1 = 16 GB`, zero copy) achieves **`8.5x` lower latency** than legacy staging!
-
----
-
 ## 6. Empirical Verification on RTX 5080 (`bcpack-uma-before-after` & `bcpack-uma-etalon`)
 
-All architectural claims in Sections 1–5 were verified directly on **Windows 11 + NVIDIA GeForce RTX 5080 (16 GB GDDR7, `BAR1 = 256 MiB` ReBAR OFF) + AMD Ryzen 7 5700X**:
+All architectural claims in Sections 1–5 were verified directly on **Windows 11 + NVIDIA GeForce RTX 5080 (16 GB GDDR7, tested with both `BAR1 = 256 MiB` ReBAR OFF and `BAR1 = 16,384 MiB` ReBAR ON) + AMD Ryzen 7 5700X (PCIe 3.0 x16)**:
 
 ### 6.1 End-to-End 3D Full-Fidelity Demo (`bcpack-uma-before-after --ab-auto --frames 45`)
 
@@ -253,18 +223,41 @@ All architectural claims in Sections 1–5 were verified directly on **Windows 1
 
 ### 6.2 Gold-Standard ("Reference") Micro-Architecture Suite (`bcpack-uma-etalon`) — The 3-Tier Memory Law
 
-Empirical testing on RTX 5080 (`BAR1 = 256 MiB`) proved **three distinct physical memory tiers** and solved the exact D3D12 `OpenExistingHeapFromAddress` contract (`Flags = 0x421` -> requires `D3D12_RESOURCE_FLAG_ALLOW_CROSS_ADAPTER` + `D3D12_RESOURCE_STATE_COPY_SOURCE`):
+Empirical testing on RTX 5080 (Agility SDK `1.614.1`, `D3D12SDKVersion = 614`) across both `BAR1 = 256 MiB` and `BAR1 = 16,384 MiB` proved **three distinct physical memory tiers** and solved the exact D3D12 `OpenExistingHeapFromAddress` contract (`Flags = 0x421` -> requires `D3D12_RESOURCE_FLAG_ALLOW_CROSS_ADAPTER` + `Alignment = 65536` + `D3D12_RESOURCE_STATE_COPY_SOURCE`):
 
 | Experiment (60 frames, RTX 5080) | Legacy Path | Gold-Standard Path | Speedup & Correctness |
 |---|---|---|---|
-| **Exp A — 16 MiB (1,024 spans) Dirty UMA -> VRAM** | CPU diff + `memcpy` -> `UPLOAD` -> Direct Copy: **`2.726 ms`** (p95 `3.284 ms`) | **Tier B2 Zero-CPU-Copy** (`OpenExistingHeapFromAddress` -> Async `COPY` Queue): **`1.570 ms`** (p95 `1.630 ms`) | **`1.74x` faster (`-50.4%` p95)**, **GPU CRC `0x6a6e58b6ce183f25` BIT-EXACT** |
-| **Exp B — 16 MiB DMA + 32× 256×256 GPU Detile** | Sync Single Direct Queue: **`0.900 ms`** | **Tier B1 (WC `UPLOAD` + 2-Frame Async `COPY`+`COMPUTE`)**: **`0.330 ms`**<br>**Tier B2 (`OpenExistingHeap` WB snoop + 2-Frame Async)**: **`1.203 ms`** | **Tier B1 is `2.73x` faster than sync** (WC skips PCIe CPU-cache snooping!) |
-| **Exp C — `MEM_WRITE_WATCH` + `DirtyRangeCoalescer`** | `8 MiB` gap + watched `0x181`: **`4.673 ms`**, **`15,876` wasted gap pages** | **`512 KiB` SDK Coalescer + unwatched `0x181`**: **`0.250 ms`**, **`0` wasted gap pages** | **`18.7x` faster**, **100% dirty-page coverage** |
-| **Exp D — 8-Thread Command Recording (`38,146` calls/f)** | Contended `Mutex<HashMap>`: **`5.780 ms`** | **Lock-free SDK `CmdBindCache`**: **`0.504 ms`** | **`11.5x` faster**, **`79.5%` redundant D3D12 calls elided** |
+| **Exp A — 16 MiB (1,024 spans) Dirty UMA -> VRAM** | CPU diff + `memcpy` -> `UPLOAD` -> Direct Copy: **`2.782 ms`** (p95 `3.544 ms`) | **Tier B2 Zero-CPU-Copy** (`OpenExistingHeapFromAddress` -> Async `COPY` Queue): **`1.521 ms`** (p95 `1.627 ms`)<br>**Tier A ReBAR ON** (`D3D12_HEAP_TYPE_GPU_UPLOAD`, ZERO DMA, ZERO staging): **`1.475 ms`** (p95 `1.566 ms`, `11.37 GB/s` PCIe 3.0 x16) | **`1.83x` (Tier B2) / `1.89x` (Tier A, `-55.8%` p95)**, **GPU CRC `0x6a6e58b6ce183f25` BIT-EXACT** |
+| **Exp B — 16 MiB DMA + 32× 256×256 GPU Detile** | Sync Single Direct Queue: **`0.900 ms`** | **Tier B1 (WC `UPLOAD` + 2-Frame Async `COPY`+`COMPUTE`)**: **`0.330 ms`**<br>**Tier B2 (`OpenExistingHeap` WB snoop + 2-Frame Async)**: **`1.203 ms`** | **Tier B1 is `2.73x` faster than sync** (WC skips PCIe CPU-cache snooping) |
+| **Exp C — `MEM_WRITE_WATCH` + `DirtyRangeCoalescer`** | `8 MiB` gap + watched `0x181`: **`4.675 ms`**, **`15,876` wasted gap pages** | **`512 KiB` SDK Coalescer + unwatched `0x181`**: **`0.256 ms`**, **`0` wasted gap pages** | **`18.23x` faster**, **100% dirty-page coverage** |
+| **Exp D — 8-Thread Command Recording (`38,146` calls/f)** | Contended `Mutex<HashMap>`: **`5.588 ms`** | **Lock-free SDK `CmdBindCache`**: **`0.521 ms`** | **`10.7x` faster**, **`79.5%` redundant D3D12 calls elided** |
 | **TextureQueue (`30,000` slots, 12 passes/f)** | `HashMap` linear scan | **SDK `DueWheel<T>` O(1)**: **`0.069 ms/f`** | **`20.7x` faster** than `HashMap`, **7/7 SDK unit tests PASS** |
-| **TOTAL PURE UMA TRANSLATOR OVERHEAD** | **`14.08 ms/f`** (`71 FPS` ceiling) | **Tier B1: `1.17 ms/f` (`851 FPS`)**<br>**Tier B2: `2.03 ms/f` (`494 FPS`)** | **`6.95x–11.8x` faster — PASSES `< 3.5 ms` Gold-Standard Gate with BIT-EXACT GPU CRC!** |
+| **TOTAL PURE UMA TRANSLATOR OVERHEAD** | **`14.08 ms/f`** (`71 FPS` ceiling) | **Tier B1: `1.17 ms/f` (`851 FPS`)**<br>**Tier A / B2: `1.95–2.03 ms/f` (`494–513 FPS`)** | **`6.95x–11.8x` faster — PASSES `< 3.5 ms` Gold-Standard Gate with BIT-EXACT GPU CRC** |
 
 **Resulting 3-Tier Optimal Routing Law:**
-1. **Tier A (ReBAR ON, `BAR1 = 16 GB`):** Route `0x2404` WC pools to `D3D12_HEAP_TYPE_GPU_UPLOAD` (direct CPU writes into GDDR VRAM, zero DMA).
-2. **Tier B1 (ReBAR OFF, `0x2404` WC pools):** Back guest WC allocations with persistent mapped `D3D12_HEAP_TYPE_UPLOAD` (WC system RAM) + Async `COPY` Queue (`0.33 ms`, zero CPU `memcpy`, zero PCIe cache-snoop latency!).
-3. **Tier B2 (ReBAR OFF, `0x22004` WB coherent pools needing fast CPU reads/writes):** Wrap `VirtualAlloc` with `ID3D12Device3::OpenExistingHeapFromAddress` (`ALLOW_CROSS_ADAPTER` + `COPY_SOURCE`) + Async `COPY` Queue (`1.20–1.57 ms`, zero CPU `memcpy`, bit-exact).
+1. **Tier A (ReBAR ON, `BAR1 == VRAM`):** Route `0x2404` WC pools to `D3D12_HEAP_TYPE_GPU_UPLOAD` (direct CPU writes into GDDR VRAM, zero DMA).
+2. **Tier B1 (ReBAR OFF, `0x2404` WC pools):** Back guest WC allocations with persistent mapped `D3D12_HEAP_TYPE_UPLOAD` (WC system RAM) + Async `COPY` Queue (`0.33 ms`, zero CPU `memcpy`, zero PCIe cache-snoop latency).
+3. **Tier B2 (ReBAR OFF, `0x22004` WB coherent pools needing fast CPU reads/writes):** Wrap `VirtualAlloc` with `ID3D12Device3::OpenExistingHeapFromAddress` (`ALLOW_CROSS_ADAPTER` + `COPY_SOURCE`) + Async `COPY` Queue (`1.20–1.52 ms`, zero CPU `memcpy`, bit-exact).
+
+---
+
+## 7. Live Production Verification (Rounds 35–38) & Platform Activation Requirements
+
+### 7.1 Live Production A/B Results on RTX 5080 (16 GB + DLSS FG4x, `0` D3D12 Errors, `0` Flicker)
+
+| Round / Optimization | `ALL 3D` Median | `1k–4k` Draws | `4k–7k` Draws | `>=10k` Heavy City | Key Subsystem Delta |
+|---|---|---|---|---|---|
+| **R34 Baseline** (ReBAR OFF, `ROOM=70%`) | `12.7 FPS` | `~15.0 FPS` | `~13.0 FPS` | `9.00 FPS` | Reference (`THIN >=60k: 86.5 ms/10k`) |
+| **R35** (`CARD_COMPARE_MULTI_BATCH` SM 5.1 + expanded `BIND_CACHE`, ReBAR OFF) | `13.4 FPS` (`+5.5%`) | `~15.0 FPS` | `~13.0 FPS` | `~9.5 FPS` | `Prep 50.6 -> 46.8 ms (-7.5%)`, `Copies 21.6 -> 19.0 ms (-12.0%)` |
+| **R37** (R35 + `VICTORY_LIST_VIEWS_FRAME=1`, ReBAR OFF, `ROOM=70%`, 10m) | `12.0 FPS` | `15.0 FPS` | `13.0 FPS` | **`10.50 FPS`** (`+16.7%` vs R34) | `THIN >=60k: 86.5 -> 53.0 ms/10k (-38.7%)`, `RawTwins/10k: -27.6%`, `GPU>=50 = 0` |
+| **R38** (R37 + **BIOS ReBAR ON `16,384 MiB`** + `VICTORY_WC_BAR=runs`, 10m) | **`15.0 FPS`** (`+25.0%` vs R37) | **`21.0 FPS`** (`+40.0%`) | **`15.5 FPS`** (`+19.2%`) | **`11.00 FPS`** (`+22.2%` vs R34) | `LATE 3D copies 53.3 -> 42.2 ms (-20.8%)`, `DXGI Shared 7.42 -> 6.17 GB (-1.25 GB)`, `buf_card_mb 1,097 -> 420 MB`, `MinRAM 0.29 -> 1.10 GB (3.8x)` |
+
+### 7.2 Verified Platform & Budget Constraints
+
+1. **Windows 11 23H2 Agility SDK Gate:** Enabling UEFI `Above 4G Decoding` + `Re-Size BAR` expands `BAR1` (`256 MiB -> 16,384 MiB`), **but** D3D12 still reports `GPUUploadHeapSupported = false` unless the host executable exports DirectX 12 Agility SDK `1.610+` (`D3D12SDKVersion >= 610` + `D3D12Core.dll`, e.g., `1.614.1`).
+2. **Linux NVIDIA ReBAR Gate:** On Linux, the NVIDIA kernel driver additionally requires `options nvidia NVreg_EnableResizableBar=1` in `/etc/modprobe.d/nvidia-rebar.conf` for full BAR1 exposure.
+3. **16 GB VRAM + FG4x Safe Cap:** Setting `VICTORY_TEXTURE_ROOM_PERCENT=85` on a 16 GB card running DLSS FG4x pushed VRAM to `15,009/16,303 MiB` + `9.93 GB` `DXGI Shared`, causing severe WDDM PCIe VRAM thrash (`LATE 3D GPU: 3.8 -> 54.7 ms`). **`70–75%`** is the verified safe cap (`GPU>=50 = 0`).
+4. **Remaining Primary Bottlenecks (see `PC_ADAPTATION_ARCHITECTURE.md`):**
+   - `XMemGetWorkingSetStatistics` reporting total host commit (`27–30 GB`) as `title_used` vs `13.5 GB` limit (`gpu_optimal_used = 0`).
+   - Per-slot `CopyDescriptorsSimple(1)` (`~60,000` driver calls/frame) and frame-cleared `ListViews` in `descriptor/host.rs`.
+   - `4.1–6.5 GB` `loose_mb` windows and `+955 MB` full-buffer `Reference` commit in `VICTORY_WC_BAR=runs`.
