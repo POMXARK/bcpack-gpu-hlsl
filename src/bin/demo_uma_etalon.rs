@@ -29,6 +29,20 @@ fn main() {
 }
 
 #[cfg(windows)]
+#[unsafe(no_mangle)]
+pub static D3D12SDKVersion: u32 = 614;
+
+#[cfg(windows)]
+#[repr(transparent)]
+pub struct SdkPath(*const u8);
+#[cfg(windows)]
+unsafe impl Sync for SdkPath {}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+pub static D3D12SDKPath: SdkPath = SdkPath(b".\\D3D12\\\0".as_ptr());
+
+#[cfg(windows)]
 fn main() {
     win_impl::run();
 }
@@ -610,6 +624,87 @@ void main(uint3 dtid : SV_DispatchThreadID) {
                     if crc_a1 == crc_a2 { "BIT-EXACT" } else { "MISMATCH!" }
                 );
                 assert_eq!(crc_a1, crc_a2, "Exp A GPU VRAM hash mismatch!");
+            }
+
+            // A3: Tier A ReBAR (D3D12_HEAP_TYPE_GPU_UPLOAD — direct CPU WC write straight into GDDR VRAM, ZERO DMA!)
+            if rebar_supported {
+                let gpu_upload_buf = create_buffer(
+                    &dev,
+                    D3D12_HEAP_TYPE_GPU_UPLOAD,
+                    UMA_POOL_BYTES as u64,
+                    D3D12_RESOURCE_FLAG_NONE,
+                    D3D12_RESOURCE_STATE_COMMON,
+                );
+                let mut gu_ptr = std::ptr::null_mut();
+                gpu_upload_buf.Map(0, None, Some(&mut gu_ptr)).unwrap();
+                let gu_u8 = gu_ptr.cast::<u8>();
+                // Initialize identically to uma_guest before the 60-frame loop
+                std::ptr::copy_nonoverlapping(uma_guest.ptr, gu_u8, UMA_POOL_BYTES);
+                // Re-apply frame 0..FRAMES mutations directly into ReBAR GDDR VRAM (ZERO shadow diff, ZERO staging copy, ZERO GPU DMA!)
+                let mut a3_ms = Vec::with_capacity(FRAMES);
+                for f in 0..FRAMES {
+                    for (si, &off) in span_offsets.iter().enumerate() {
+                        let w = uma_guest.ptr.add(off).cast::<u32>();
+                        *w = ((f as u32) << 16) ^ (si as u32);
+                    }
+                    let t0 = Instant::now();
+                    for &off in &span_offsets {
+                        std::ptr::copy_nonoverlapping(uma_guest.ptr.add(off), gu_u8.add(off), SPAN_BYTES);
+                    }
+                    a3_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+                }
+                // Verify exact GPU FNV-64 hash directly on gpu_upload_buf in GDDR VRAM!
+                dir_alloc[0].Reset().unwrap();
+                dir_list[0].Reset(&dir_alloc[0], None).unwrap();
+                dir_list[0].SetComputeRootSignature(&hash_root);
+                dir_list[0].SetPipelineState(&hash_pso);
+                let c = [(UMA_POOL_BYTES / 4) as u32, 64u32, 0u32, 0u32];
+                dir_list[0].SetComputeRoot32BitConstants(0, 4, c.as_ptr().cast(), 0);
+                dir_list[0].SetComputeRootShaderResourceView(1, gpu_upload_buf.GetGPUVirtualAddress());
+                dir_list[0].SetComputeRootUnorderedAccessView(2, hash_out.GetGPUVirtualAddress());
+                dir_list[0].Dispatch(64, 1, 1);
+                let b1 = D3D12_RESOURCE_BARRIER {
+                    Type: D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
+                    Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
+                    Anonymous: D3D12_RESOURCE_BARRIER_0 {
+                        Transition: std::mem::ManuallyDrop::new(D3D12_RESOURCE_TRANSITION_BARRIER {
+                            pResource: std::mem::ManuallyDrop::new(Some(hash_out.clone())),
+                            Subresource: D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+                            StateBefore: D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                            StateAfter: D3D12_RESOURCE_STATE_COPY_SOURCE,
+                        }),
+                    },
+                };
+                dir_list[0].ResourceBarrier(&[b1]);
+                dir_list[0].CopyBufferRegion(&hash_rb, 0, &hash_out, 0, 64 * 64 * 8);
+                let b2 = D3D12_RESOURCE_BARRIER {
+                    Type: D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
+                    Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
+                    Anonymous: D3D12_RESOURCE_BARRIER_0 {
+                        Transition: std::mem::ManuallyDrop::new(D3D12_RESOURCE_TRANSITION_BARRIER {
+                            pResource: std::mem::ManuallyDrop::new(Some(hash_out.clone())),
+                            Subresource: D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+                            StateBefore: D3D12_RESOURCE_STATE_COPY_SOURCE,
+                            StateAfter: D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                        }),
+                    },
+                };
+                dir_list[0].ResourceBarrier(&[b2]);
+                dir_list[0].Close().unwrap();
+                let cl: ID3D12CommandList = dir_list[0].cast().unwrap();
+                q_direct.ExecuteCommandLists(&[Some(cl)]);
+                f_dir += 1;
+                q_direct.Signal(&fence_dir, f_dir).unwrap();
+                wait_fence(&fence_dir, ev_dir, f_dir);
+                let crc_a3 = hash_readback_64(hash_rb_ptr.cast::<u8>(), 64 * 64);
+                let a3_med = median_ms(&mut a3_ms);
+                let a3_p95 = p95_ms(&mut a3_ms);
+                println!(
+                    "  A3 Tier-A ReBAR (D3D12_HEAP_TYPE_GPU_UPLOAD, ZERO DMA)  : med={a3_med:.3} ms | p95={a3_p95:.3} ms | Speedup={:.2}x | CRC={}",
+                    a1_med / a3_med,
+                    if crc_a1 == crc_a3 { "BIT-EXACT" } else { "MISMATCH!" }
+                );
+                assert_eq!(crc_a1, crc_a3, "Exp A3 Tier-A ReBAR GPU VRAM hash mismatch!");
             }
 
             // =========================================================================
