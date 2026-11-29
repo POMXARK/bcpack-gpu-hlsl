@@ -30,6 +30,10 @@ path = "src/bin/demo_gpu.rs"
 name = "bcpack-aaa-demo"
 path = "src/bin/demo_aaa.rs"
 
+[[bin]]
+name = "bcpack-perf-repro"
+path = "src/bin/demo_perf_repro.rs"
+
 [dependencies]
 bcpack-gpu-sdk = { path = "sdk" }
 bcpack-rs = { git = "https://github.com/Ahmet-Dedeler/bcpack-rs", rev = "7b2b42122c6b05787506f212e9a2570999d3f143", default-features = false }
@@ -44,6 +48,7 @@ features = [
     "Win32_Foundation",
     "Win32_Graphics_Direct3D",
     "Win32_Graphics_Direct3D_Dxc",
+    "Win32_Graphics_Direct3D_Fxc",
     "Win32_Graphics_Direct3D12",
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
