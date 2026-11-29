@@ -316,7 +316,7 @@ float4 ps_main(PSIn i) : SV_TARGET {
 
     struct UmaRegion {
         ptr: *mut u8,
-        _len: usize,
+        len: usize,
         watched: bool,
     }
     unsafe impl Send for UmaRegion {}
@@ -333,7 +333,7 @@ float4 ps_main(PSIn i) : SV_TARGET {
             for off in (0..len).step_by(KERNEL_PAGE) {
                 unsafe { ptr.add(off).write(0) };
             }
-            let r = Self { ptr, _len: len, watched: watch };
+            let mut r = Self { ptr, len, watched: watch };
             if watch {
                 let mut scratch = Vec::new();
                 r.query_reset(0, len, &mut scratch);
@@ -1273,11 +1273,10 @@ float4 ps_main(PSIn i) : SV_TARGET {
                         let cpu = unsafe { std::slice::from_raw_parts_mut(cpu_addr as *mut u8, CPU_HEAP_BYTES) };
                         let per_t = DIRTY_SCATTER_PAGES / 4;
                         let total_uma_pages = MAIN_UMA_BYTES / KERNEL_PAGE;
-                        let scatter_pages = total_uma_pages - 80;
-                        let stride = scatter_pages / DIRTY_SCATTER_PAGES;
+                        let stride = total_uma_pages / DIRTY_SCATTER_PAGES;
                         for i in 0..per_t {
                             let idx = tid * per_t + i;
-                            let p = 80 + ((idx * stride + (frame_idx as usize) * 7) % scatter_pages);
+                            let p = (80 + idx * stride + (frame_idx as usize) * 7) % total_uma_pages;
                             uma[p * KERNEL_PAGE] = ((frame_idx as usize) ^ idx) as u8;
                         }
                         // XMEM_CPU heap writes (2,000 scattered 4K pages per thread = 8,000 pages/frame!)
@@ -1619,23 +1618,18 @@ float4 ps_main(PSIn i) : SV_TARGET {
         let eval_f = num_frames / 2;
         for i in 0..num_frames {
             let t = i as f32 * (1.0 / 30.0);
-            let cap = i == eval_f;
-            let (tm, dcrc, mcrc, img) = eng.run_frame(10 + i as u64, t, OptConfig::before(), cap);
-            before_times.push(tm);
-            if let Some(rgba) = img {
-                before_rgba = rgba;
-                before_diff_crc = dcrc;
-                before_dirty_crc = mcrc;
-            }
+            let cap = i == stream_eval_f || i == steady_eval_f;
+            let (tm, crc, img) = eng.run_frame(1 + i as u64, t, OptConfig::before(), cap);
+            if tm.sharp_textures == NUM_STREAM_TEX && b_frames_to_all_sharp == num_frames { b_frames_to_all_sharp = i + 1; }
+            if i == stream_eval_f { b_sharp_at_6 = tm.sharp_textures; b_stream_rgba = img.unwrap(); }
+            else if i == steady_eval_f { b_steady_crc = crc; b_steady_rgba = img.unwrap(); }
+            b_times.push(tm);
         }
 
-        // Reset compare hashes, UMA shadow, and TextureQueue cleanly before AFTER pass
+        // Reset compare hashes cleanly before AFTER pass
         eng.seed_compare_hashes();
-        unsafe { std::ptr::write_bytes(eng.uma_main.ptr, 0, MAIN_UMA_BYTES); }
-        eng.refresh_dst.fill(0);
-        *eng.tex_queue.lock().unwrap() = DualTexQueue::new();
         for i in 0..5 {
-            let _ = eng.run_frame(i + 1, 0.0, OptConfig::after(), false);
+            let _ = eng.run_frame(1000 + i, 0.0, OptConfig::after(), false);
         }
 
         let mut after_times = Vec::with_capacity(num_frames);
@@ -1644,14 +1638,12 @@ float4 ps_main(PSIn i) : SV_TARGET {
         let mut after_dirty_crc = 0u64;
         for i in 0..num_frames {
             let t = i as f32 * (1.0 / 30.0);
-            let cap = i == eval_f;
-            let (tm, dcrc, mcrc, img) = eng.run_frame(10 + i as u64, t, OptConfig::after(), cap);
-            after_times.push(tm);
-            if let Some(rgba) = img {
-                after_rgba = rgba;
-                after_diff_crc = dcrc;
-                after_dirty_crc = mcrc;
-            }
+            let cap = i == stream_eval_f || i == steady_eval_f;
+            let (tm, crc, img) = eng.run_frame(1 + i as u64, t, OptConfig::after(), cap);
+            if tm.sharp_textures == NUM_STREAM_TEX && a_frames_to_all_sharp == num_frames { a_frames_to_all_sharp = i + 1; }
+            if i == stream_eval_f { a_sharp_at_6 = tm.sharp_textures; a_stream_rgba = img.unwrap(); }
+            else if i == steady_eval_f { a_steady_crc = crc; a_steady_rgba = img.unwrap(); }
+            a_times.push(tm);
         }
 
         println!("\n--- PERFORMANCE SUMMARY (BEFORE -> AFTER) ---");

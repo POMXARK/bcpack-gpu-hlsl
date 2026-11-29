@@ -38,6 +38,10 @@ path = "src/bin/demo_perf_repro.rs"
 name = "bcpack-uma-before-after"
 path = "src/bin/demo_uma_before_after.rs"
 
+[[bin]]
+name = "bcpack-uma-etalon"
+path = "src/bin/demo_uma_etalon.rs"
+
 [dependencies]
 bcpack-gpu-sdk = { path = "sdk" }
 bcpack-rs = { git = "https://github.com/Ahmet-Dedeler/bcpack-rs", rev = "7b2b42122c6b05787506f212e9a2570999d3f143", default-features = false }
